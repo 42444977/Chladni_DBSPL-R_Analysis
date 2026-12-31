@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>克拉尼圖形分析儀</title>
+<meta name="description" content="用麥克風找出金屬板的共振頻率：發聲、掃頻、細掃、匯出數據，全部在瀏覽器裡完成。">
+<meta name="theme-color" content="#14213d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%2314213d'/%3E%3Cpath d='M16 3 29 16 16 29 3 16Z' fill='none' stroke='%23f0a43a' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>克拉尼圖形分析儀</h1>
+  <div class="top-actions">
+    <button id="mic" class="btn primary">開啟麥克風</button>
+    <button id="demo" class="btn on-dark">看示範數據</button>
+    <button id="help" class="btn on-dark">操作說明</button>
+  </div>
+</header>
+
+<p id="hint" class="hint" role="status" aria-live="polite"></p>
+
+<main>
+  <section class="bench" aria-label="發聲與圖表">
+    <div class="dial">
+      <div class="dial-freq">
+        <label for="freq">發聲頻率</label>
+        <div class="freq-line"><input id="freq" type="number" inputmode="decimal" min="20" max="20000" step="1" value="440"><span>Hz</span></div>
+        <div class="nudge" role="group" aria-label="微調頻率">
+          <button class="btn" data-nudge="-10">−10</button><button class="btn" data-nudge="-1">−1</button><button class="btn" data-nudge="1">+1</button><button class="btn" data-nudge="10">+10</button>
+        </div>
+      </div>
+      <div class="dial-play">
+        <button id="play" class="btn play">播放</button>
+        <label class="vol">輸出音量 <output id="volOut">30%</output><input id="vol" type="range" min="0" max="100" value="30"></label>
+      </div>
+      <div class="dial-level">
+        <div class="level-head"><span id="levelName">全頻音量</span><span id="clip" class="clip" hidden>爆音，請調小音量</span></div>
+        <div class="level"><b id="level">--</b><span>dB</span></div>
+        <button id="narrow" class="switch" role="switch" aria-checked="false"><i aria-hidden="true"></i><span><b>窄頻模式</b><small id="narrowSub">只量發聲頻率附近，排除講話聲</small></span></button>
+      </div>
+    </div>
+
+    <div class="charts" id="charts">
+      <figure><figcaption><b>現在聽到的聲音</b><span id="specNote"></span></figcaption><canvas id="cSpec" aria-label="即時頻譜圖"></canvas></figure>
+      <figure><figcaption><b id="curveTitle">掃頻曲線</b><span id="curveNote"></span><button id="marks" class="btn small" aria-pressed="false">標出高峰</button></figcaption><canvas id="cCurve" aria-label="掃頻曲線，點選可選擇頻率"></canvas></figure>
+      <figure id="figElec" hidden><figcaption><b>Arduino</b><select id="elecKey" aria-label="Arduino 顯示項目"><option value="i">電流 (mA)</option><option value="r">等效電阻 V/I (Ω)</option><option value="p">功率 (mW)</option><option value="di">電流變化 ΔI (mA)</option><option value="dp">功率變化 ΔP (mW)</option></select><span id="elecNote"></span></figcaption><canvas id="cElec" aria-label="Arduino 量測曲線"></canvas></figure>
+      <canvas id="cRuler" tabindex="0" role="slider" aria-label="拖曳調整發聲頻率" aria-valuemin="20" aria-valuemax="20000" aria-valuenow="440"></canvas>
+      <div id="tip" class="tip" hidden></div>
+    </div>
+
+    <div class="pick" id="pick"><span id="pickText">點掃頻曲線上的高點，就能在這裡細掃或播放那個頻率。</span>
+      <span class="pick-btns" id="pickBtns" hidden><button id="pickFine" class="btn primary">細掃</button><button id="pickPlay" class="btn">播放</button><button id="pickAdd" class="btn">記到共振表</button></span></div>
+
+    <div class="lower">
+      <section class="zoom"><h2>細掃</h2><p id="zoomNote" class="note">還沒有細掃。細掃會在選定頻率附近慢慢走一遍，找出真正的峰頂。</p><canvas id="cZoom" aria-label="細掃曲線" hidden></canvas></section>
+      <section class="found"><h2>共振頻率表</h2>
+        <p id="foundEmpty" class="note">細掃完成後，峰頂頻率會自動列在這裡。播放那個頻率、撒沙，再把看到的圖案寫下來。</p>
+        <div class="scroll"><table id="foundTable" hidden><thead><tr><th>頻率</th><th>音量</th><th>看到的圖案</th><th><span class="sr">動作</span></th></tr></thead><tbody></tbody></table></div>
+        <button id="foundSave" class="btn small" hidden>下載共振表</button>
+      </section>
+    </div>
+  </section>
+
+  <aside class="rail" aria-label="掃頻與數據">
+    <section class="sweep"><h2>自動掃頻</h2>
+      <div class="grid2">
+        <label>起點 (Hz)<input id="sStart" type="number" inputmode="decimal" min="20" max="20000" value="200"></label>
+        <label>終點 (Hz)<input id="sEnd" type="number" inputmode="decimal" min="20" max="20000" value="950"></label>
+        <label>間隔 (Hz)<input id="sStep" type="number" inputmode="decimal" min="0.5" max="1000" step="0.5" value="5"></label>
+        <label>每點停留 (秒)<input id="sDwell" type="number" inputmode="decimal" min="0.6" max="30" step="0.1" value="1.2"></label>
+      </div>
+      <p id="sInfo" class="est"></p>
+      <button id="sweep" class="btn primary wide">開始掃頻</button>
+      <div id="prog" class="prog" hidden><div><i id="progBar"></i></div><span id="progText"></span></div>
+    </section>
+
+    <section><h2>數據</h2>
+      <div class="row"><button id="rec" class="btn">記錄現在</button><button id="imp" class="btn">匯入 CSV</button><button id="exp" class="btn">匯出 CSV</button><button id="clr" class="btn">清除</button></div>
+      <input id="file" type="file" accept=".csv,text/csv" multiple hidden>
+      <details id="dataBox"><summary>數據表 <span id="count">0 筆</span></summary><div class="scroll tall"><table id="data"><thead><tr><th>頻率</th><th>全頻</th><th>窄頻</th><th class="el">電流</th><th>類型</th></tr></thead><tbody></tbody></table></div></details>
+    </section>
+
+    <details class="block"><summary>聲音設定</summary>
+      <label>麥克風<select id="inDev"><option value="">系統預設</option></select></label>
+      <label id="outWrap">輸出裝置<select id="outDev"><option value="">系統預設</option></select></label>
+      <label>頻率軸<select id="axis"><option value="auto">跟著掃頻範圍</option><option value="4000">20–4000 Hz</option><option value="8000">20–8000 Hz</option></select></label>
+      <label>頻譜尋峰<select id="sens"><option value="0.05">靈敏</option><option value="0.15" selected>一般</option><option value="0.4">只標最強的</option></select></label>
+      <div class="grid2"><label>細掃範圍 (±Hz)<input id="fSpan" type="number" min="1" max="100" value="10"></label><label>細掃間隔 (Hz)<input id="fStep" type="number" min="0.1" max="10" step="0.1" value="1"></label></div>
+      <label class="check"><input id="autoSave" type="checkbox"> 掃完自動下載 CSV</label>
+      <button id="share" class="btn small">複製設定連結</button>
+      <p class="note">連結會帶著上面的掃頻設定，傳給學生打開就是同一組。</p>
+    </details>
+
+    <details class="block" id="mBox"><summary>Arduino 電流量測（選用）</summary>
+      <p id="mState" class="note">沒有接 Arduino 也能用全部的麥克風功能。</p>
+      <button id="mConn" class="btn">連接 Arduino</button>
+      <div id="mCtl" hidden>
+        <p id="mRead" class="mread"></p>
+        <label>平均時間 (毫秒)<input id="mWin" type="number" min="100" max="2000" step="50" value="500"></label>
+        <div class="row"><button id="mBase" class="btn small">記錄靜音基線</button><button id="mZero" class="btn small">歸零</button></div>
+        <p class="note">ΔI、ΔP 要先在沒有發聲時記錄基線。</p>
+      </div>
+    </details>
+  </aside>
+</main>
+
+<footer>聲音只在這台裝置上分析，不會錄音或上傳。音量沒有校正，只適合在同一支麥克風、同一個位置之間比較。</footer>
+
+<dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT"></h2><p id="dlgP"></p><div class="row" id="dlgB"></div></dialog>
+
+<dialog id="helpDlg" aria-labelledby="hT">
+  <h2 id="hT">操作說明</h2>
+  <ol>
+    <li><b>開啟麥克風</b>：瀏覽器詢問時選「允許」，把麥克風架在板子上方。</li>
+    <li><b>先用耳朵找</b>：按「播放」，拖曳圖表下方的頻率尺，聽聽看哪些頻率特別大聲。</li>
+    <li><b>自動掃頻</b>：電腦會一個一個頻率播過去，把音量畫成曲線。</li>
+    <li><b>細掃</b>：點曲線上的高點，再按「細掃」，找出更準的峰頂。</li>
+    <li><b>撒沙</b>：在共振頻率表按「播放」，撒沙，記下圖案。沙子會停在不振動的節線上。</li>
+  </ol>
+  <h3>量不到或怪怪的時候</h3>
+  <ul>
+    <li>音量幾乎不動：在「聲音設定」確認麥克風選對了，也檢查麥克風本身的開關。</li>
+    <li>有聲音但曲線亂跳：開「窄頻模式」，或把每點停留加長。</li>
+    <li>出現「爆音」：調小輸出音量，或把麥克風拿遠一點，不然峰會被削平。</li>
+    <li>旁邊有別組在掃頻：兩組不要同時掃同一段頻率。窄頻模式擋不掉相同頻率的聲音。</li>
+    <li>掃頻中請不要切換到其他分頁，也不要讓螢幕關閉。</li>
+  </ul>
+  <p class="note">快速鍵：空白鍵播放或停止，N 切換窄頻模式，Esc 停止發聲與掃頻。</p>
+  <div class="row"><button class="btn primary" id="helpClose">關閉</button></div>
+</dialog>
+
+<script src="dsp.js"></script><script src="csv.js"></script><script src="meter.js"></script><script src="demo.js"></script><script src="app.js"></script>
+</body>
+</html>
