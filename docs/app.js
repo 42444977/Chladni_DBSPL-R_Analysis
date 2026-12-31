@@ -5,11 +5,17 @@ const C = { ink: "#14213d", muted: "#54617a", line: "#dfe5ed", blue: "#2857c4", 
 const KEY = "chladni.v1", CLIP = 0.985, SNAP_PX = 24;
 
 const S = {
-  narrow: false, marks: false, demo: false,
-  records: [], fine: null, found: [],         // fine：最近一次細掃 {f0, rows}
+  narrow: false, marks: false,
   pick: null, sweeping: null, playing: false,
   meter: null, elec: null, base: null,
+  sheets: [], cur: 0,
 };
+/* 一頁一塊板子。S.records、S.found、S.fine 一律指向目前這一頁：
+ * records 掃頻數據；found 共振頻率表 {f, y, note}；fine 最近一次細掃；plate 板子規格 */
+const newSheet = (name) => ({ name, plate: { mat: "", side: "", thick: "" }, records: [], found: [], fine: null });
+const sheet = () => S.sheets[S.cur];
+for (const k of ["records", "found", "fine"]) Object.defineProperty(S, k, { get: () => sheet()[k], set: (v) => { sheet()[k] = v; } });
+S.sheets.push(newSheet("板子 1"));
 
 /* ───────── 小工具 ───────── */
 const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
@@ -22,22 +28,10 @@ const freqNow = () => clamp(num("freq", 440), 20, 20000);
 /** 目前模式要用的音量；沒有窄頻資料的舊檔會退回全頻 */
 const levelOf = (r) => (S.narrow ? r.nb ?? r.db : r.db ?? r.nb);
 
-let notice = null, noticeTimer = 0;
+/** 右下角的短訊息，只在有事情要說的時候出現 */
 function say(text, bad = false, ms = 7000) {
-  notice = { text, bad }; clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { notice = null; hint(); }, ms); hint();
-}
-function hint() {
-  let t = notice && notice.text;
-  if (!t) {
-    if (S.sweeping) t = `正在${S.sweeping.type === "fine" ? "細掃" : "掃頻"}，請保持安靜。停留秒數可以邊掃邊調。`;
-    else if (S.demo) t = `正在看 ${DEMO.label}數據。點曲線的高點再按「細掃」，會顯示當時細掃的結果。`;
-    else if (!Audio.mic) t = "先按「開啟麥克風」。手邊沒有器材的話，按「看示範數據」。";
-    else if (!S.records.length) t = "按「播放」聽聽看，拖曳頻率尺找最響的地方；準備好就按「開始掃頻」。";
-    else if (!S.found.length) t = "點曲線上的高點，再按「細掃」找出準確的共振頻率。";
-    else t = "在共振頻率表按「播放」，撒沙，看看圖案長什麼樣子。";
-  }
-  $("hint").textContent = t; $("hint").classList.toggle("bad", !!(notice && notice.bad));
+  const el = $("toast"); el.textContent = text; el.classList.toggle("bad", bad); el.hidden = false;
+  clearTimeout(say.t); say.t = setTimeout(() => (el.hidden = true), ms);
 }
 function ask(title, text, buttons) {
   const d = $("dlg"); $("dlgT").textContent = title; $("dlgP").textContent = text; $("dlgB").replaceChildren();
@@ -161,21 +155,14 @@ async function startSweep() {
   if (S.sweeping) return stopSweep();
   const p = plan(); if (p.err) return;
   if (!Audio.mic) { await toggleMic(); if (!Audio.mic) return; }
-  if (S.demo) clearAll();
   if (S.records.some((r) => r.type !== "manual")) {
-    const a = await ask("已經有掃頻數據", "要把新的一輪加進現有曲線（相同頻率取平均），還是清掉重來？換了板子或移動過麥克風，請選清掉重來。", [["清掉重來", "new", "primary"], ["加進現有曲線", "add"], ["取消", null]]);
-    if (!a) return; if (a === "new") clearAll();
+    const a = await ask("已經有掃頻數據", `「${sheet().name}」已經掃過了。換了板子請開新的一頁；同一塊板子可以加進現有曲線（相同頻率取平均），或清掉這一頁重來（共振頻率表也會清空）。`, [["開新的一頁", "sheet", "primary"], ["加進現有曲線", "add"], ["清掉重來", "new"], ["取消", null]]);
+    if (!a) return; if (a === "new") clearAll(); if (a === "sheet") addSheet();
   }
   await run(p.freqs, "coarse");
 }
 async function startFine(f0) {
   if (S.sweeping) return;
-  if (S.demo) {
-    const w = DEMO.fine.find((x) => f0 >= x.start - 6 && f0 <= x.start + 26);
-    if (!w) { say(`示範數據在 ${hz(f0)} Hz 附近沒有做細掃，換一個高峰試試。`); return; }
-    S.fine = { rows: w.db.map((db, i) => ({ f: w.start + i, db, nb: null, type: "fine" })) };
-    finishFine(); return;
-  }
   if (!Audio.mic) { await toggleMic(); if (!Audio.mic) return; }
   const span = clamp(num("fSpan", 10), 1, 100), step = clamp(num("fStep", 1), 0.1, 10);
   f0 = Math.round(f0 * 10) / 10;
@@ -192,7 +179,7 @@ async function run(freqs, type) {
   if (type === "fine") S.fine = { rows: [], total: freqs };
   S.pick = null; refresh(); $("prog").hidden = false;
   try {
-    setFreq(freqs[0]); await play(true); await sleep(300);
+    setFreq(freqs[0]); await play(true); await sleep(800);          // 剛發聲時有衝擊聲，先等它過去
     for (const f of freqs) {
       if (job.cancel) break;
       const t0 = performance.now(); setFreq(f);
@@ -221,8 +208,10 @@ async function run(freqs, type) {
     await play(false); S.sweeping = null; $("prog").hidden = true; $("progBar").style.width = 0; setFreq(wasFreq);
   }
   const name = type === "fine" ? "細掃" : "掃頻", full = done === freqs.length;
-  if (type === "fine") { if (S.fine.rows.length > 2) finishFine(); else S.fine = null; }
+  let fineMsg = null;
+  if (type === "fine") { if (S.fine.rows.length > 2) fineMsg = finishFine(); else S.fine = null; }
   let msg = full ? `${name}完成，共 ${done} 點。` : `${name}已停止，記錄了 ${done} 點。`, bad = false;
+  if (fineMsg) { msg += fineMsg.text; bad = fineMsg.bad; }
   if (clipped) { msg += `有 ${clipped} 點爆音，峰頂被削平了，請調小音量再掃一次。`; bad = true; }
   else if (hidden && done) { msg += "過程中切換過分頁，部分數據可能不準。"; bad = true; }
   else if (noisy > Math.max(2, done * 0.1)) msg += `有 ${noisy} 點的環境聲比板子還大聲${S.narrow ? "，已用窄頻排除大部分" : "，可以開「窄頻模式」看看"}。`;
@@ -236,19 +225,25 @@ function capture(f, type, elec) {
     r: e.r ?? null, v: e.vdc ?? null, i: e.idc ?? null, p: e.p ?? null, di: b && e.idc != null ? e.idc - b.idc : null, dp: b && e.p != null ? e.p - b.p : null,
     iac: e.iac ?? null, ripple: e.ripple ?? null, fs: e.fs ?? null, off: e.off ?? null };
 }
+const fineTop = () => DSP.finePeak(S.fine.rows.map((r) => ({ f: r.f, y: levelOf(r) })));
+/** 細掃結束：找峰頂並列入共振頻率表，回傳要告訴使用者的話 */
 function finishFine() {
-  const rows = [...S.fine.rows].sort((a, b) => a.f - b.f);
-  S.fine = { rows }; S.fine.top = DSP.curveMax(rows.map((r) => ({ f: r.f, y: levelOf(r) })));
-  if (S.fine.top.edge) say("最高點落在細掃範圍的邊緣，真正的峰可能在外面。選更靠近高點的頻率再掃一次。", true, 12000);
-  else addFound(S.fine.top.f, S.fine.top.y);
-  refresh();
+  S.fine = { rows: [...S.fine.rows].sort((a, b) => a.f - b.f) };
+  const t = (S.fine.top = fineTop()), f = t.f.toFixed(1), near = S.found.find((x) => x.f != null && Math.abs(x.f - t.f) < 1.5);
+  if (t.edge && !t.inner && near) return { text: `最高點在範圍邊緣（${f} Hz），表裡已經有 ${hz(near.f)} Hz，沒有重複列入。`, bad: false };
+  addFound(t.f, t.y);
+  if (!t.edge) return { text: `${f} Hz 已列入共振頻率表。`, bad: false };
+  return t.inner ? { text: `範圍邊緣有更大聲的點，可能是雜訊；已列入中間的峰 ${f} Hz，請看細掃圖確認。`, bad: true }
+    : { text: `已列入 ${f} Hz，但它在範圍邊緣，真正的峰可能還在外面，建議從這裡再細掃一次。`, bad: true };
 }
 function addFound(f, y) {
   f = Math.round(f * 10) / 10;
-  const old = S.found.find((x) => Math.abs(x.f - f) < 1.5);
+  const old = S.found.find((x) => x.f != null && Math.abs(x.f - f) < 1.5);
   if (old) { old.f = f; old.y = y; } else S.found.push({ f, y, note: "" });
-  S.found.sort((a, b) => a.f - b.f); renderFound(); save();
+  sortFound(); renderFound(); save();
 }
+/** 依頻率排序，還沒填頻率的列放最後 */
+function sortFound() { S.found.sort((a, b) => (a.f ?? Infinity) - (b.f ?? Infinity) || 0); }
 
 /* ───────── 數據 ───────── */
 let mergedCache = null;
@@ -268,22 +263,69 @@ function merged() {
   });
   return mergedCache;
 }
-function clearAll() { S.records = []; S.found = []; S.fine = null; S.pick = null; S.demo = false; mergedCache = null; renderFound(); dirty(); refresh(); }
-function loadDemo() {
-  S.records = DEMO.coarse.db.map((db, i) => ({ t: "", f: DEMO.coarse.start + i * DEMO.coarse.step, db, nb: null, top: null, type: "coarse" }));
-  S.found = []; S.fine = null; S.pick = null; S.demo = true; mergedCache = null; renderFound(); dirty(); refresh();
+function clearAll() { S.records = []; S.found = []; S.fine = null; S.pick = null; mergedCache = null; renderFound(); dirty(); refresh(); }
+/** 目前填的板子規格 */
+const PLATE = { mat: "pMat", side: "pSide", thick: "pThick" };
+const plateSpec = () => sheet().plate;
+function plateTag() {
+  const p = plateSpec();
+  return [S.sheets.length > 1 && sheet().name, p.mat, p.side && p.side + "cm", p.thick && p.thick + "mm"].filter(Boolean).join("_").replace(/[^\p{L}\p{N}._-]+/gu, "");
 }
-function exportData() { download(`chladni_${S.demo ? "示範" : "sweep"}_${stamp()}.csv`, CSV.stringify(merged())); }
+/** 確定後規格收成一行文字，按「修改」再打開欄位 */
+const hasSpec = () => Object.values(plateSpec()).some(Boolean);
+function renderPlate() {
+  const p = plateSpec(), fixed = !!sheet().fixed && hasSpec();
+  for (const k in PLATE) $(PLATE[k]).value = p[k] || "";
+  $("plateVal").textContent = [p.mat, p.side && `邊長 ${p.side} cm`, p.thick && `厚度 ${p.thick} mm`].filter(Boolean).join("，");
+  $("plateText").hidden = !fixed; $("plateForm").hidden = fixed; $("plateOk").disabled = !hasSpec();
+}
+function fixPlate(on) { if (on && !hasSpec()) return; sheet().fixed = on; renderPlate(); save(); $(on ? "plateEdit" : "pMat").focus(); }
+/* ── 分頁 ── */
+function showSheet(i) {
+  S.cur = clamp(i, 0, S.sheets.length - 1); S.pick = null; mergedCache = null;
+  renderPlate(); renderFound(); renderTabs(); dirty(); refresh();
+}
+function addSheet() {
+  let n = S.sheets.length + 1; while (S.sheets.some((x) => x.name === `板子 ${n}`)) n++;
+  S.sheets.push(newSheet(`板子 ${n}`)); showSheet(S.sheets.length - 1);
+}
+async function removeSheet() {
+  const x = sheet(); if (S.sheets.length < 2) return;
+  if ((x.records.length || x.found.length) && !(await ask(`刪除「${x.name}」`, `會刪掉這一頁的 ${x.records.length} 筆數據和共振頻率表的 ${x.found.length} 列，無法復原。`, [["刪除", 1, "stop"], ["取消", null]]))) return;
+  S.sheets.splice(S.cur, 1); showSheet(S.cur);
+}
+function renameSheet() {
+  const tab = $("tabs").children[S.cur], inp = document.createElement("input"), x = sheet(); let end = false;
+  inp.type = "text"; inp.value = x.name; inp.maxLength = 20; inp.className = "tab-name"; inp.setAttribute("aria-label", "這一頁的名稱");
+  const done = (ok) => { if (end) return; end = true; if (ok && inp.value.trim()) x.name = inp.value.trim(); renderTabs(); refresh(); save(); };
+  inp.onblur = () => done(true);
+  inp.onkeydown = (e) => { e.stopPropagation(); if (e.isComposing) return; if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+  tab.replaceWith(inp); inp.focus(); inp.select();
+}
+function renderTabs() {
+  $("tabs").replaceChildren(...S.sheets.map((x, i) => {
+    const b = document.createElement("button"); b.className = "tab"; b.textContent = x.name; b.disabled = !!S.sweeping;
+    if (i === S.cur) b.setAttribute("aria-current", "page");
+    b.onclick = () => { if (i !== S.cur) showSheet(i); }; b.ondblclick = () => { if (i === S.cur && !S.sweeping) renameSheet(); };
+    return b;
+  }));
+  const box = $("tabs"), on = box.children[S.cur]; if (on) box.scrollLeft = on.offsetLeft - box.firstChild.offsetLeft - 40;   // 分頁多時，讓目前這頁看得到
+  $("tabAdd").disabled = $("tabRen").disabled = !!S.sweeping; $("tabDel").disabled = !!S.sweeping || S.sheets.length < 2;
+}
+const fileName = (head) => [head, plateTag(), stamp()].filter(Boolean).join("_") + ".csv";
+function exportData() { const p = plateSpec(); download(fileName("chladni_sweep"), CSV.stringify(merged().map((r) => ({ ...r, ...p })))); }
 async function importFiles(files) {
   const rows = [], bad = [];
   for (const f of files) { try { rows.push(...CSV.parse(CSV.decode(await f.arrayBuffer()))); } catch (e) { bad.push(`${f.name}：${e.message}`); } }
   if (rows.length) {
-    if (S.demo) clearAll();
+    let fresh = !S.records.length;
     if (S.records.length) {
-      const a = await ask("匯入方式", `現在已有 ${S.records.length} 筆數據。`, [["取代", "new", "primary"], ["合併", "add"], ["取消", null]]);
-      if (!a) return; if (a === "new") clearAll();
+      const a = await ask("匯入方式", `「${sheet().name}」已有 ${S.records.length} 筆數據。`, [["放到新的一頁", "sheet", "primary"], ["合併到這一頁", "add"], ["取代這一頁", "new"], ["取消", null]]);
+      if (!a) return; if (a === "new") clearAll(); if (a === "sheet") addSheet(); fresh = a !== "add";
     }
-    S.records.push(...rows); dirty(); refresh();
+    // 檔案裡有板子規格就一起帶進來，避免之後匯出時標錯板子
+    if (fresh && Object.keys(PLATE).some((k) => rows[0][k])) { for (const k in PLATE) plateSpec()[k] = rows[0][k] || ""; sheet().fixed = true; renderPlate(); }
+    S.records.push(...rows.map(({ mat, side, thick, ...x }) => x)); dirty(); refresh();
   }
   say([rows.length ? `已匯入 ${rows.length} 筆。` : "", ...bad].join(" "), bad.length > 0, 10000);
 }
@@ -293,23 +335,25 @@ function save() {
   save.t = setTimeout(() => {
     try {
       const set = {}; for (const id of SETTINGS) set[id] = $(id).value;
-      localStorage.setItem(KEY, JSON.stringify({ set, narrow: S.narrow, records: S.demo ? [] : S.records, found: S.demo ? [] : S.found }));
-    } catch (e) { if (saveOk) { saveOk = false; console.warn("無法暫存數據", e); } }
+      localStorage.setItem(KEY, JSON.stringify({ ver: 3, set, narrow: S.narrow, cur: S.cur, sheets: S.sheets.map(({ fine, ...x }) => x) },
+        (k, v) => (v === null ? undefined : typeof v === "number" ? +v.toFixed(4) : v)));
+      saveOk = true;
+    } catch (e) { if (saveOk) { saveOk = false; say("瀏覽器的暫存空間不足，重新整理後新數據可能會不見，請先匯出 CSV。", true, 15000); } }
   }, 400);
 }
 const SETTINGS = ["sStart", "sEnd", "sStep", "sDwell", "fSpan", "fStep", "vol", "axis", "sens", "mWin"];
-const LINK = { start: "sStart", end: "sEnd", step: "sStep", dwell: "sDwell", span: "fSpan", fine: "fStep" };
 function restore() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY) || "null");
     if (d) {
+      if (!(d.ver >= 2) && d.set) for (const id of ["sStart", "sEnd", "sStep"]) delete d.set[id];   // 舊版存的掃頻範圍改用新的預設值
       for (const id of SETTINGS) if (d.set && d.set[id]) $(id).value = d.set[id];
-      S.narrow = !!d.narrow; S.records = Array.isArray(d.records) ? d.records : []; S.found = Array.isArray(d.found) ? d.found : [];
+      S.narrow = !!d.narrow;
+      const list = Array.isArray(d.sheets) && d.sheets.length ? d.sheets : [{ name: "板子 1", plate: d.plate, records: d.records, found: d.found }];   // 舊版只有一頁
+      S.sheets = list.map((x, i) => { const n = newSheet(x.name || `板子 ${i + 1}`); return { ...n, plate: { ...n.plate, ...x.plate }, fixed: x.fixed ?? true, records: Array.isArray(x.records) ? x.records : [], found: Array.isArray(x.found) ? x.found.map((y) => ({ note: "", ...y })) : [] }; });
+      S.cur = clamp(d.cur || 0, 0, S.sheets.length - 1);
     }
   } catch (e) { /* 沒有暫存 */ }
-  const q = new URLSearchParams(location.search);
-  for (const k in LINK) { const v = parseFloat(q.get(k)); if (Number.isFinite(v)) $(LINK[k]).value = v; }
-  if (q.has("narrow")) S.narrow = q.get("narrow") === "1";
 }
 function renderTable() {
   const m = merged(), el = m.some((r) => r.i != null), tb = $("data").tBodies[0], frag = document.createDocumentFragment();
@@ -324,22 +368,32 @@ function renderTable() {
 function renderFound() {
   const tb = $("foundTable").tBodies[0]; tb.replaceChildren();
   S.found.forEach((x) => {
-    const tr = tb.insertRow(); tr.insertCell().textContent = hz(x.f) + " Hz"; tr.insertCell().textContent = fmt(x.y) + " dB";
-    const inp = document.createElement("input"); inp.type = "text"; inp.value = x.note; inp.placeholder = "例如：菱形"; inp.setAttribute("aria-label", `${hz(x.f)} Hz 看到的圖案`);
-    inp.oninput = () => { x.note = inp.value; save(); }; tr.insertCell().append(inp);
-    const td = tr.insertCell(), box = document.createElement("div"); box.className = "row"; box.style.flexWrap = "nowrap"; td.append(box);
-    const p = document.createElement("button"); p.className = "btn small"; p.textContent = "播放"; p.onclick = () => { if (S.sweeping) return; setFreq(x.f); play(true); };
-    const d = document.createElement("button"); d.className = "btn small"; d.textContent = "刪除"; d.onclick = () => { S.found = S.found.filter((y) => y !== x); renderFound(); save(); hint(); draw(); };
+    const tr = tb.insertRow(), name = () => (x.f == null ? "新的一列" : hz(x.f) + " Hz");
+    const field = (type, value, label, on) => {
+      const i = document.createElement("input"); i.type = type; i.value = value; i.setAttribute("aria-label", `${name()} ${label}`);
+      if (type === "number") { i.step = "any"; i.inputMode = "decimal"; }
+      i.oninput = () => { on(i.value); save(); }; tr.insertCell().append(i); return i;
+    };
+    const n = (v) => { const y = parseFloat(v); return Number.isFinite(y) ? y : null; };
+    const fi = field("number", x.f == null ? "" : hz(x.f), "頻率", (v) => { x.f = n(v); p.disabled = !(x.f >= 20 && x.f <= 20000); });
+    fi.className = "f"; fi.onchange = () => { sortFound(); setTimeout(() => { if (!tb.contains(document.activeElement)) renderFound(); }); };
+    field("number", x.y == null ? "" : x.y.toFixed(1), "音量", (v) => (x.y = n(v)));
+    field("text", x.note, "看到的圖案", (v) => (x.note = v)).placeholder = "例如：菱形";
+    const td = tr.insertCell(), box = document.createElement("div"); box.className = "row nowrap"; td.append(box);
+    const p = document.createElement("button"); p.className = "btn small"; p.textContent = "播放"; p.disabled = !(x.f >= 20 && x.f <= 20000);
+    p.onclick = () => { if (S.sweeping || x.f == null) return; setFreq(x.f); play(true); };
+    const d = document.createElement("button"); d.className = "btn small"; d.textContent = "刪除"; d.onclick = () => { S.found = S.found.filter((y) => y !== x); renderFound(); save(); };
     box.append(p, d);
   });
   const has = S.found.length > 0; $("foundTable").hidden = $("foundSave").hidden = !has; $("foundEmpty").hidden = has;
+  $("clr").disabled = !!S.sweeping || (!S.records.length && !has);
 }
 
 /* ───────── 圖表 ───────── */
 const PAD = { l: 46, r: 14 };
 function axisRange() {
   const v = $("axis").value; if (v !== "auto") return [20, +v];
-  let lo = Math.min(num("sStart", 200), num("sEnd", 950)), hi = Math.max(num("sStart", 200), num("sEnd", 950));
+  let lo = Math.min(num("sStart", 100), num("sEnd", 2000)), hi = Math.max(num("sStart", 100), num("sEnd", 2000));
   const m = merged(); if (m.length) { lo = Math.min(lo, m[0].f); hi = Math.max(hi, m[m.length - 1].f); }
   lo = clamp(lo, 0, 19000); hi = clamp(hi, lo + 20, 20000); const p = (hi - lo) * 0.02; return [Math.max(0, lo - p), hi + p];
 }
@@ -424,8 +478,8 @@ function drawZoom() {
   lo -= (hi - lo) * 0.06; hi += (hi - lo) * 0.2; const bot = h - 24, Y = yAxis(g, w, h, lo, hi, 6, bot, 4);
   g.textAlign = "center"; g.textBaseline = "top"; g.fillStyle = C.muted; for (const v of ticks(R[0], R[1], clamp(w / 70, 3, 8))) g.fillText(String(v), X(v), bot + 7);
   const pts = rows.map((r) => [X(r.f), Y(levelOf(r))]); line(g, pts, C.blue); g.fillStyle = C.blue; for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); }
-  if (F.top) { const t = DSP.curveMax(rows.map((r) => ({ f: r.f, y: levelOf(r) }))); const x = X(t.f), y = Y(t.y); g.fillStyle = C.amber; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x - 6, y - 16); g.lineTo(x + 6, y - 16); g.fill(); label(g, `${t.f.toFixed(1)} Hz`, x, y - 17, w);
-    $("zoomNote").textContent = `峰頂在 ${t.f.toFixed(1)} Hz${S.demo ? "。粗掃和細掃是分開錄的，音量高低不能互相比較。" : "。"}`; } else $("zoomNote").textContent = "細掃中…";
+  if (F.top) { const t = F.top, x = X(t.f), y = Y(t.y); g.fillStyle = C.amber; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x - 6, y - 16); g.lineTo(x + 6, y - 16); g.fill(); label(g, `${t.f.toFixed(1)} Hz`, x, y - 17, w);
+    $("zoomNote").textContent = t.edge && !t.inner ? `最高點 ${t.f.toFixed(1)} Hz 在範圍邊緣，真正的峰可能在外面。` : `峰頂在 ${t.f.toFixed(1)} Hz。`; } else $("zoomNote").textContent = "細掃中…";
 }
 let pending = false;
 function draw() { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; const R = axisRange(); drawSpec(R); drawCurve(R); drawElec(R); drawRuler(R); drawZoom(); }); }
@@ -449,19 +503,19 @@ function refresh() {
   $("mic").textContent = Audio.mic ? "關閉麥克風" : "開啟麥克風"; $("mic").classList.toggle("primary", !Audio.mic); $("mic").classList.toggle("on-dark", Audio.mic);
   if (!Audio.mic) { live = null; $("level").textContent = "--"; $("clip").hidden = true; }
   const sw = !!S.sweeping; $("sweep").textContent = sw ? "停止" : "開始掃頻"; $("sweep").classList.toggle("stop", sw); $("sweep").classList.toggle("primary", !sw);
-  for (const id of ["freq", "demo", "rec", "imp", "clr", "sStart", "sEnd", "sStep", "inDev", "outDev", "mConn", "mBase", "mZero"]) $(id).disabled = sw;
+  for (const id of ["freq", "rec", "imp", "clr", "sStart", "sEnd", "sStep", "inDev", "outDev", "mConn", "mBase", "mZero"]) $(id).disabled = sw;
   document.querySelectorAll("[data-nudge]").forEach((b) => (b.disabled = sw));
-  $("rec").disabled = sw || !Audio.mic; $("exp").disabled = !S.records.length; $("clr").disabled = sw || !S.records.length; $("marks").setAttribute("aria-pressed", S.marks);
+  $("rec").disabled = sw || !Audio.mic; $("exp").disabled = !S.records.length; $("clr").disabled = sw || (!S.records.length && !S.found.length); $("marks").setAttribute("aria-pressed", S.marks);
   if (sw) $("sweep").disabled = false;
   const noNb = S.records.length && S.records.every((r) => r.nb == null);
-  $("curveTitle").textContent = S.demo ? `掃頻曲線（${DEMO.label}）` : "掃頻曲線";
   $("curveNote").textContent = !S.records.length ? "" : S.narrow && noNb ? "這份數據只有全頻音量" : `${S.narrow ? "窄頻" : "全頻"}音量 (dB)`;
-  renderPick(); sweepInfo(); narrowLabel(); hint(); draw();
+  $("curveTitle").textContent = `掃頻曲線：${sheet().name}`; if (!document.querySelector(".tab-name")) renderTabs();
+  renderPick(); sweepInfo(); narrowLabel(); draw();
 }
 function renderPick() {
   const p = S.pick; $("pickBtns").hidden = !p;
   $("pickText").textContent = p ? `選到 ${hz(p.f)} Hz，${fmt(levelOf(p))} dB` : "點掃頻曲線上的高點，就能在這裡細掃或播放那個頻率。";
-  if (p) { const n = DSP.freqList(p.f - num("fSpan", 10), p.f + num("fSpan", 10), Math.max(0.1, num("fStep", 1))).length; $("pickFine").textContent = S.demo ? "細掃" : `細掃（約 ${mmss(n * pointSec())}）`; }
+  if (p) { const n = DSP.freqList(p.f - num("fSpan", 10), p.f + num("fSpan", 10), Math.max(0.1, num("fStep", 1))).length; $("pickFine").textContent = `細掃（約 ${mmss(n * pointSec())}）`; }
 }
 /** 指標附近找最高的那一點，手機上也點得到 */
 function nearest(ev, best) {
@@ -472,29 +526,33 @@ function nearest(ev, best) {
 
 /* ───────── 事件 ───────── */
 $("mic").onclick = toggleMic; $("play").onclick = () => (S.sweeping ? stopSweep() : play(!S.playing));
-$("demo").onclick = async () => {
-  if (S.records.length && !S.demo) { const a = await ask("載入示範數據", `會清掉現在的 ${S.records.length} 筆數據和共振表，要先匯出嗎？`, [["先匯出再載入", "save", "primary"], ["直接載入", "go"], ["取消", null]]); if (!a) return; if (a === "save") exportData(); }
-  loadDemo();
-};
 $("help").onclick = () => $("helpDlg").showModal(); $("helpClose").onclick = () => $("helpDlg").close();
 $("freq").oninput = () => { if ($("freq").value) setFreq(freqNow(), true); }; $("freq").onchange = () => setFreq(freqNow());
 document.querySelectorAll("[data-nudge]").forEach((b) => (b.onclick = () => setFreq(freqNow() + +b.dataset.nudge)));
 $("vol").oninput = () => { $("volOut").textContent = $("vol").value + "%"; Audio.setGain(); save(); };
-function toggleNarrow() { S.narrow = !S.narrow; save(); if (S.fine && S.fine.top) S.fine.top = DSP.curveMax(S.fine.rows.map((r) => ({ f: r.f, y: levelOf(r) }))); refresh(); }
+function toggleNarrow() { S.narrow = !S.narrow; save(); if (S.fine && S.fine.top) S.fine.top = fineTop(); refresh(); }
 $("narrow").onclick = toggleNarrow; $("marks").onclick = () => { S.marks = !S.marks; refresh(); };
 $("sweep").onclick = startSweep; for (const id of ["sStart", "sEnd", "sStep", "sDwell", "fSpan", "fStep", "mWin"]) $(id).oninput = () => { save(); sweepInfo(); renderPick(); draw(); };
 $("axis").onchange = $("sens").onchange = $("elecKey").onchange = () => { save(); draw(); };
 $("inDev").onchange = async () => { if (Audio.mic) { Audio.closeMic(); await toggleMic(); } }; $("outDev").onchange = () => Audio.setOut($("outDev").value);
-$("rec").onclick = () => { if (S.demo) clearAll(); const r = capture(freqNow(), "manual", S.elec); S.records.push(r); dirty(); refresh(); say(`已記錄 ${hz(r.f)} Hz，${fmt(levelOf(r))} dB。`); };
+$("rec").onclick = () => { const r = capture(freqNow(), "manual", S.elec); S.records.push(r); dirty(); refresh(); say(`已記錄 ${hz(r.f)} Hz，${fmt(levelOf(r))} dB。`); };
 $("imp").onclick = () => $("file").click(); $("file").onchange = async () => { await importFiles([...$("file").files]); $("file").value = ""; };
 $("exp").onclick = exportData;
-$("clr").onclick = async () => { if (S.demo || (await ask("清除數據", `會刪掉 ${S.records.length} 筆數據和共振表，無法復原。`, [["清除", 1, "stop"], ["取消", null]]))) clearAll(); };
-$("foundSave").onclick = () => download(`共振頻率表_${stamp()}.csv`, "\ufeff頻率 (Hz),音量 (dB),看到的圖案\r\n" + S.found.map((x) => [x.f.toFixed(1), fmt(x.y), CSV.quote(x.note)].join(",")).join("\r\n") + "\r\n");
-$("share").onclick = async () => {
-  const q = new URLSearchParams(); for (const k in LINK) q.set(k, $(LINK[k]).value); q.set("narrow", S.narrow ? 1 : 0); const url = location.origin + location.pathname + "?" + q;
-  try { await navigator.clipboard.writeText(url); say("設定連結已複製。"); } catch (e) { say("複製不了，請手動複製：" + url, false, 20000); }
+$("clr").onclick = async () => { if (await ask("清除數據", `會刪掉「${sheet().name}」的 ${S.records.length} 筆數據和共振頻率表的 ${S.found.length} 列，無法復原。板子規格和其他頁會保留。`, [["清除", 1, "stop"], ["取消", null]])) clearAll(); };
+$("foundAdd").onclick = () => { S.found.push({ f: null, y: null, note: "" }); renderFound(); save(); const rows = $("foundTable").tBodies[0].rows; rows[rows.length - 1].querySelector("input").focus(); };
+$("foundSave").onclick = () => {
+  const p = plateSpec(), spec = [p.mat, p.side, p.thick].map(CSV.quote);
+  const rows = S.found.filter((x) => x.f != null || x.y != null || x.note.trim()).map((x) => [x.f == null ? "" : hz(x.f), x.y == null ? "" : x.y.toFixed(1), CSV.quote(x.note), ...spec].join(","));
+  download(fileName("共振頻率表"), "\ufeff" + ["頻率 (Hz),音量 (dB),看到的圖案,材質,邊長 (cm),厚度 (mm)", ...rows].join("\r\n") + "\r\n");
 };
-$("pickFine").onclick = () => startFine(S.pick.f); $("pickPlay").onclick = () => { if (S.sweeping) return; setFreq(S.pick.f); play(true); }; $("pickAdd").onclick = () => { addFound(S.pick.f, levelOf(S.pick)); hint(); };
+for (const k in PLATE) {
+  $(PLATE[k]).oninput = () => { plateSpec()[k] = $(PLATE[k]).value.trim(); $("plateOk").disabled = !hasSpec(); save(); };
+  $(PLATE[k]).onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); fixPlate(true); } };
+}
+$("plateOk").onclick = () => fixPlate(true); $("plateEdit").onclick = () => fixPlate(false);
+$("tabAdd").onclick = addSheet; $("tabRen").onclick = renameSheet; $("tabDel").onclick = removeSheet;
+$("toast").onclick = () => ($("toast").hidden = true);
+$("pickFine").onclick = () => startFine(S.pick.f); $("pickPlay").onclick = () => { if (S.sweeping) return; setFreq(S.pick.f); play(true); }; $("pickAdd").onclick = () => { addFound(S.pick.f, levelOf(S.pick)); };
 $("cCurve").onclick = (e) => { if (S.sweeping) return; const r = nearest(e, true); if (r) { S.pick = r; renderPick(); draw(); } };
 $("cCurve").onpointermove = (e) => {
   const r = nearest(e, false), tip = $("tip"); if (!r) { tip.hidden = true; return; }
@@ -536,5 +594,5 @@ $("mBase").onclick = () => { if (S.playing) { say("請先停止播放，再記�
 $("mZero").onclick = async () => { if (!S.meter || !(await ask("電流歸零", "請先拔掉負載，讓分流電阻上沒有電流，再按「歸零」。", [["歸零", 1, "primary"], ["取消", null]]))) return; try { await S.meter.zero(800); S.base = null; say("已歸零，請接回負載，並重新記錄基線。"); } catch (e) { say("歸零失敗：" + e.message, true); } };
 
 /* ───────── 啟動 ───────── */
-restore(); $("volOut").textContent = $("vol").value + "%"; renderFound(); renderTable(); refresh(); listDevices().catch(() => {});
+restore(); $("volOut").textContent = $("vol").value + "%"; showSheet(S.cur); renderTable(); listDevices().catch(() => {});
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

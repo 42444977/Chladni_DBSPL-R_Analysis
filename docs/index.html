@@ -14,12 +14,9 @@
   <h1>克拉尼圖形分析儀</h1>
   <div class="top-actions">
     <button id="mic" class="btn primary">開啟麥克風</button>
-    <button id="demo" class="btn on-dark">看示範數據</button>
     <button id="help" class="btn on-dark">操作說明</button>
   </div>
 </header>
-
-<p id="hint" class="hint" role="status" aria-live="polite"></p>
 
 <main>
   <section class="bench" aria-label="發聲與圖表">
@@ -56,9 +53,19 @@
     <div class="lower">
       <section class="zoom"><h2>細掃</h2><p id="zoomNote" class="note">還沒有細掃。細掃會在選定頻率附近慢慢走一遍，找出真正的峰頂。</p><canvas id="cZoom" aria-label="細掃曲線" hidden></canvas></section>
       <section class="found"><h2>共振頻率表</h2>
-        <p id="foundEmpty" class="note">細掃完成後，峰頂頻率會自動列在這裡。播放那個頻率、撒沙，再把看到的圖案寫下來。</p>
-        <div class="scroll"><table id="foundTable" hidden><thead><tr><th>頻率</th><th>音量</th><th>看到的圖案</th><th><span class="sr">動作</span></th></tr></thead><tbody></tbody></table></div>
-        <button id="foundSave" class="btn small" hidden>下載共振表</button>
+        <p id="plateText" class="plate-text" hidden><span>目前的板子</span><b id="plateVal"></b><button id="plateEdit" class="btn small">修改</button></p>
+        <fieldset class="plate" id="plateForm"><legend>目前的板子</legend>
+          <label>材質<input id="pMat" type="text" list="mats" maxlength="30" autocomplete="off" placeholder="例如：不鏽鋼"></label>
+          <label>邊長 (cm)<input id="pSide" type="number" inputmode="decimal" min="0" step="any"></label>
+          <label>厚度 (mm)<input id="pThick" type="number" inputmode="decimal" min="0" step="any"></label>
+          <button id="plateOk" class="btn primary">確定</button>
+          <datalist id="mats"><option value="不鏽鋼"><option value="鋁"><option value="黃銅"><option value="銅"><option value="鐵"><option value="壓克力"></datalist>
+        </fieldset>
+        <p id="foundEmpty" class="note">細掃完成後，峰頂頻率會自動列在這裡，也可以自己新增。播放那個頻率、撒沙，再把看到的圖案寫下來。</p>
+        <div class="scroll"><table id="foundTable" hidden><thead><tr><th>頻率 (Hz)</th><th>音量 (dB)</th><th>看到的圖案</th><th><span class="sr">動作</span></th></tr></thead><tbody></tbody></table></div>
+        <div class="row"><button id="foundAdd" class="btn small">新增一列</button><button id="foundSave" class="btn small" hidden>下載共振表</button></div>
+        <nav class="sheets" aria-label="切換板子"><div id="tabs" class="tabs"></div><button id="tabAdd" class="tab add" aria-label="新增一頁" title="新增一頁">＋</button>
+          <span class="sheet-tools"><button id="tabRen" class="btn small">改名</button><button id="tabDel" class="btn small">刪除這頁</button></span></nav>
       </section>
     </div>
   </section>
@@ -66,9 +73,9 @@
   <aside class="rail" aria-label="掃頻與數據">
     <section class="sweep"><h2>自動掃頻</h2>
       <div class="grid2">
-        <label>起點 (Hz)<input id="sStart" type="number" inputmode="decimal" min="20" max="20000" value="200"></label>
-        <label>終點 (Hz)<input id="sEnd" type="number" inputmode="decimal" min="20" max="20000" value="950"></label>
-        <label>間隔 (Hz)<input id="sStep" type="number" inputmode="decimal" min="0.5" max="1000" step="0.5" value="5"></label>
+        <label>起點 (Hz)<input id="sStart" type="number" inputmode="decimal" min="20" max="20000" value="100"></label>
+        <label>終點 (Hz)<input id="sEnd" type="number" inputmode="decimal" min="20" max="20000" value="2000"></label>
+        <label>間隔 (Hz)<input id="sStep" type="number" inputmode="decimal" min="0.5" max="1000" step="0.5" value="10"></label>
         <label>每點停留 (秒)<input id="sDwell" type="number" inputmode="decimal" min="0.6" max="30" step="0.1" value="1.2"></label>
       </div>
       <p id="sInfo" class="est"></p>
@@ -89,8 +96,6 @@
       <label>頻譜尋峰<select id="sens"><option value="0.05">靈敏</option><option value="0.15" selected>一般</option><option value="0.4">只標最強的</option></select></label>
       <div class="grid2"><label>細掃範圍 (±Hz)<input id="fSpan" type="number" min="1" max="100" value="10"></label><label>細掃間隔 (Hz)<input id="fStep" type="number" min="0.1" max="10" step="0.1" value="1"></label></div>
       <label class="check"><input id="autoSave" type="checkbox"> 掃完自動下載 CSV</label>
-      <button id="share" class="btn small">複製設定連結</button>
-      <p class="note">連結會帶著上面的掃頻設定，傳給學生打開就是同一組。</p>
     </details>
 
     <details class="block" id="mBox"><summary>Arduino 電流量測（選用）</summary>
@@ -108,6 +113,8 @@
 
 <footer>聲音只在這台裝置上分析，不會錄音或上傳。音量沒有校正，只適合在同一支麥克風、同一個位置之間比較。</footer>
 
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
 <dialog id="dlg" aria-labelledby="dlgT"><h2 id="dlgT"></h2><p id="dlgP"></p><div class="row" id="dlgB"></div></dialog>
 
 <dialog id="helpDlg" aria-labelledby="hT">
@@ -117,7 +124,8 @@
     <li><b>先用耳朵找</b>：按「播放」，拖曳圖表下方的頻率尺，聽聽看哪些頻率特別大聲。</li>
     <li><b>自動掃頻</b>：電腦會一個一個頻率播過去，把音量畫成曲線。</li>
     <li><b>細掃</b>：點曲線上的高點，再按「細掃」，找出更準的峰頂。</li>
-    <li><b>撒沙</b>：在共振頻率表按「播放」，撒沙，記下圖案。沙子會停在不振動的節線上。</li>
+    <li><b>撒沙</b>：在共振頻率表按「播放」，撒沙，記下圖案。表格裡的內容都可以直接修改。沙子會停在不振動的節線上。</li>
+    <li><b>換板子</b>：在共振頻率表下方按「＋」開新的一頁。每一頁有自己的板子規格、曲線和數據，點分頁就能切換。</li>
   </ol>
   <h3>量不到或怪怪的時候</h3>
   <ul>
@@ -131,6 +139,6 @@
   <div class="row"><button class="btn primary" id="helpClose">關閉</button></div>
 </dialog>
 
-<script src="dsp.js"></script><script src="csv.js"></script><script src="meter.js"></script><script src="demo.js"></script><script src="app.js"></script>
+<script src="dsp.js"></script><script src="csv.js"></script><script src="meter.js"></script><script src="app.js"></script>
 </body>
 </html>

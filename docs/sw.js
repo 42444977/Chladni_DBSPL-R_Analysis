@@ -1,6 +1,6 @@
 /* 有網路時抓最新版，沒網路時用上次存下來的版本 */
-const CACHE = "chladni-v1";
-const FILES = ["./", "index.html", "style.css", "dsp.js", "csv.js", "meter.js", "demo.js", "app.js"];
+const CACHE = "chladni-v2";
+const FILES = ["./", "index.html", "style.css", "dsp.js", "csv.js", "meter.js", "app.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });

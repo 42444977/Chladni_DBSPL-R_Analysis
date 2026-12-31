@@ -21,6 +21,9 @@
     ["n", "合併筆數", 0, ["筆數", "N"]],
     ["type", "類型", null, []],
     ["clip", "爆音", null, []],
+    ["mat", "材質", null, []],
+    ["side", "邊長 (cm)", null, []],
+    ["thick", "厚度 (mm)", null, []],
   ];
   const TYPE = { coarse: "粗掃", fine: "細掃", manual: "手動" };
   const NULLS = new Set(["", "n/a", "na", "nan", "none", "-", "—", "--"]);
@@ -87,6 +90,7 @@
       const ty = at.type == null ? "" : String(r[at.type] ?? "").trim();
       for (const k in TYPE) if (TYPE[k] === ty) rec.type = k;
       for (const k of ["r", "v", "i", "p", "di", "dp", "iac", "ripple", "fs", "off"]) rec[k] = g(k);
+      for (const k of ["mat", "side", "thick"]) rec[k] = at[k] == null ? "" : String(r[at[k]] ?? "").trim();
       out.push(rec);
     }
     if (!out.length) throw new Error("檔案裡沒有可用的數據列。");

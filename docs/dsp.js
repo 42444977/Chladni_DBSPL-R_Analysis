@@ -177,8 +177,17 @@
     return { f: pts[k].f + delta * h1, y: value, edge };
   }
 
+  /** 細掃的峰頂。最高點在範圍邊緣時，優先找中間的峰（起伏至少 2 dB），沒有才用邊緣那一點 */
+  function finePeak(pts) {
+    const top = curveMax(pts);
+    if (!top.edge) return { ...top, inner: false };
+    const pk = findPeaks(Float64Array.from(pts, (p) => p.y), 2).sort((a, b) => pts[b.i].y - pts[a.i].y)[0];
+    if (!pk) return { ...top, inner: false };
+    return { ...curveMax(pts.slice(pk.i - 1, pk.i + 2)), edge: true, inner: true };
+  }
+
   const api = { FFT_SIZE, spectrum, fullBandDb, narrowBandDb, maxAbs, findPeaks,
-    spectrumPeaks, strongest, freqList, curveMax, parabolic };
+    spectrumPeaks, strongest, freqList, curveMax, finePeak, parabolic };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.DSP = api;
 })(typeof self !== "undefined" ? self : this);
